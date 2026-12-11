@@ -58,12 +58,12 @@ public sealed class RezJoinGuardPlugin : BasePlugin
 
             if (ip is null)
             {
-                _sessionsBySlot[playerSlot] = new SessionState(null, playerName, now);
+                _sessionsBySlot[playerSlot] = new SessionState(null, playerName);
                 Logger.LogDebug("[RezJoinGuard] Connect callback for slot {Slot}; address could not be parsed.", playerSlot);
                 return;
             }
 
-            _sessionsBySlot[playerSlot] = new SessionState(ip, playerName, now);
+            _sessionsBySlot[playerSlot] = new SessionState(ip, playerName);
             CleanupIfNeeded(now);
 
             if (!_statesByIp.TryGetValue(ip, out var state))
@@ -265,11 +265,10 @@ public sealed class RezJoinGuardPlugin : BasePlugin
         public DateTimeOffset? CooldownUntil { get; set; }
     }
 
-    private sealed class SessionState(string? ipAddress, string playerName, DateTimeOffset attemptedAt)
+    private sealed class SessionState(string? ipAddress, string playerName)
     {
         public string? IpAddress { get; } = ipAddress;
         public string PlayerName { get; } = playerName;
-        public DateTimeOffset AttemptedAt { get; } = attemptedAt;
         public DateTimeOffset? ConnectedAt { get; set; }
         public string? SteamId { get; set; }
     }
