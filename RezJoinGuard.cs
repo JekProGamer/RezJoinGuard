@@ -114,18 +114,45 @@ public sealed class RezJoinGuardPlugin : BasePlugin
     private void OnClientConnected(int playerSlot)
     {
         int playerCount;
+        string? address;
+        string? playerName;
+        long totalConnectCallbacks;
+        long totalAuthorized;
+        long totalDisconnected;
 
         lock (_sync)
         {
             _connectedSlots.Add(playerSlot);
             _totalConnected++;
             playerCount = _connectedSlots.Count;
+            totalConnectCallbacks = _totalConnectCallbacks;
+            totalAuthorized = _totalAuthorized;
+            totalDisconnected = _totalDisconnected;
+
+            if (_sessionsBySlot.TryGetValue(playerSlot, out var session))
+            {
+                session.ConnectedAt = DateTimeOffset.UtcNow;
+                address = session.IpAddress;
+                playerName = session.PlayerName;
+            }
+            else
+            {
+                address = null;
+                playerName = null;
+            }
         }
 
         Logger.LogInformation(
-            "[RezJoinGuard] Client connected: slot {Slot}. Tracked online players: {PlayerCount}.",
+            "[RezJoinGuard] Client connected: {Name}, slot {Slot}, IP {Address}. " +
+            "Tracked online {PlayerCount}; totals: connect callbacks {ConnectCallbacks}, " +
+            "authorized {Authorized}, disconnected {Disconnected}.",
+            playerName ?? "unknown",
             playerSlot,
-            playerCount);
+            address ?? "unknown",
+            playerCount,
+            totalConnectCallbacks,
+            totalAuthorized,
+            totalDisconnected);
     }
 
     private void OnClientAuthorized(int playerSlot, SteamID steamId)
@@ -150,6 +177,10 @@ public sealed class RezJoinGuardPlugin : BasePlugin
     {
         SessionState? session;
         int playerCount;
+        long totalConnectCallbacks;
+        long totalConnected;
+        long totalAuthorized;
+        long totalDisconnected;
         TimeSpan? duration = null;
 
         lock (_sync)
@@ -157,20 +188,29 @@ public sealed class RezJoinGuardPlugin : BasePlugin
             _connectedSlots.Remove(playerSlot);
             _totalDisconnected++;
             playerCount = _connectedSlots.Count;
+            totalConnectCallbacks = _totalConnectCallbacks;
+            totalConnected = _totalConnected;
+            totalAuthorized = _totalAuthorized;
+            totalDisconnected = _totalDisconnected;
 
             _sessionsBySlot.Remove(playerSlot, out session);
-            if (session is not null)
-                duration = DateTimeOffset.UtcNow - session.ConnectedAt;
+            if (session?.ConnectedAt is { } connectedAt)
+                duration = DateTimeOffset.UtcNow - connectedAt;
         }
 
         Logger.LogInformation(
             "[RezJoinGuard] Client disconnected: slot {Slot}, IP {Address}, SteamID {SteamId}, " +
-            "session {SessionSeconds}s, tracked online players {PlayerCount}.",
+            "session {SessionSeconds}s, tracked online {PlayerCount}; totals: callbacks {ConnectCallbacks}, " +
+            "connected {Connected}, authorized {Authorized}, disconnected {Disconnected}.",
             playerSlot,
             session?.IpAddress ?? "unknown",
             session?.SteamId ?? "not-authorized",
             duration?.TotalSeconds.ToString("F1") ?? "unknown",
-            playerCount);
+            playerCount,
+            totalConnectCallbacks,
+            totalConnected,
+            totalAuthorized,
+            totalDisconnected);
     }
 
     private void CleanupIfNeeded(DateTimeOffset now)
@@ -225,11 +265,12 @@ public sealed class RezJoinGuardPlugin : BasePlugin
         public DateTimeOffset? CooldownUntil { get; set; }
     }
 
-    private sealed class SessionState(string? ipAddress, string playerName, DateTimeOffset connectedAt)
+    private sealed class SessionState(string? ipAddress, string playerName, DateTimeOffset attemptedAt)
     {
         public string? IpAddress { get; } = ipAddress;
         public string PlayerName { get; } = playerName;
-        public DateTimeOffset ConnectedAt { get; } = connectedAt;
+        public DateTimeOffset AttemptedAt { get; } = attemptedAt;
+        public DateTimeOffset? ConnectedAt { get; set; }
         public string? SteamId { get; set; }
     }
 }
