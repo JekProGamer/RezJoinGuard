@@ -4,8 +4,8 @@ using CounterStrikeSharp.API.Core;
 namespace RezJoinGuard;
 
 /// <summary>
-/// Initial monitoring-only implementation.
-/// It observes connection lifecycle callbacks; it does not inspect or filter UDP packets.
+/// Connection lifecycle and per-IP rate monitoring.
+/// This plugin is diagnostic only: it never blocks or changes game traffic.
 /// </summary>
 public sealed class RezJoinGuardPlugin : BasePlugin
 {
@@ -13,52 +13,71 @@ public sealed class RezJoinGuardPlugin : BasePlugin
     private const int MaxAttemptsPerWindow = 8;
     private const int CooldownSeconds = 60;
     private const int MaxTrackedAddresses = 4096;
+
     private static readonly TimeSpan StateRetention = TimeSpan.FromMinutes(2);
     private static readonly TimeSpan CleanupInterval = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan CapacityWarningInterval = TimeSpan.FromMinutes(1);
 
     private readonly Dictionary<string, IpState> _statesByIp = new(StringComparer.Ordinal);
+    private readonly Dictionary<int, SessionState> _sessionsBySlot = new();
+    private readonly HashSet<int> _connectedSlots = new();
     private readonly object _sync = new();
+
     private DateTimeOffset _lastCleanup = DateTimeOffset.MinValue;
+    private DateTimeOffset _lastCapacityWarning = DateTimeOffset.MinValue;
+    private long _totalConnectCallbacks;
+    private long _totalConnected;
+    private long _totalAuthorized;
+    private long _totalDisconnected;
 
     public override string ModuleName => "RezJoinGuard";
-    public override string ModuleVersion => "0.1.0";
+    public override string ModuleVersion => "0.2.0";
     public override string ModuleAuthor => "JekProGamer";
-    public override string ModuleDescription => "Connection-rate monitoring for RezTop CS2 servers";
+    public override string ModuleDescription => "Connection lifecycle and abuse monitoring for RezTop CS2 servers";
 
     public override void Load(bool hotReload)
     {
         RegisterListener<Listeners.OnClientConnect>(OnClientConnect);
+        RegisterListener<Listeners.OnClientConnected>(OnClientConnected);
+        RegisterListener<Listeners.OnClientAuthorized>(OnClientAuthorized);
+        RegisterListener<Listeners.OnClientDisconnectPost>(OnClientDisconnectPost);
 
         Logger.LogInformation(
-            "[RezJoinGuard] Loaded v{Version}. Monitoring-only mode; no connections are blocked.",
+            "[RezJoinGuard] Loaded v{Version}. Monitoring-only mode; no connections are blocked or delayed.",
             ModuleVersion);
     }
 
     private void OnClientConnect(int playerSlot, string playerName, string ipAddress)
     {
-        var ip = NormalizeIp(ipAddress);
-        if (ip is null)
-        {
-            Logger.LogDebug("[RezJoinGuard] Connection observed with an unparsed address.");
-            return;
-        }
-
         var now = DateTimeOffset.UtcNow;
-        int attemptCount;
-        DateTimeOffset? cooldownUntil;
+        var ip = NormalizeIp(ipAddress);
 
         lock (_sync)
         {
+            _totalConnectCallbacks++;
+
+            if (ip is null)
+            {
+                _sessionsBySlot[playerSlot] = new SessionState(null, playerName, now);
+                Logger.LogDebug("[RezJoinGuard] Connect callback for slot {Slot}; address could not be parsed.", playerSlot);
+                return;
+            }
+
+            _sessionsBySlot[playerSlot] = new SessionState(ip, playerName, now);
             CleanupIfNeeded(now);
 
             if (!_statesByIp.TryGetValue(ip, out var state))
             {
-                // Never let a stream of unique source addresses grow memory without a bound.
                 if (_statesByIp.Count >= MaxTrackedAddresses)
                 {
-                    Logger.LogWarning(
-                        "[RezJoinGuard] Tracking capacity reached ({Capacity}); new address omitted from rate tracking.",
-                        MaxTrackedAddresses);
+                    if (now - _lastCapacityWarning >= CapacityWarningInterval)
+                    {
+                        Logger.LogWarning(
+                            "[RezJoinGuard] IP tracking capacity reached ({Capacity}); new addresses are temporarily not rate-tracked.",
+                            MaxTrackedAddresses);
+                        _lastCapacityWarning = now;
+                    }
+
                     return;
                 }
 
@@ -75,40 +94,83 @@ public sealed class RezJoinGuardPlugin : BasePlugin
             state.Attempts.Enqueue(now);
             state.LastSeen = now;
 
-            if (state.CooldownUntil is { } existingUntil && existingUntil > now)
+            if (state.CooldownUntil is { } activeUntil && activeUntil > now)
+                return;
+
+            if (state.Attempts.Count >= MaxAttemptsPerWindow)
             {
-                cooldownUntil = existingUntil;
+                state.CooldownUntil = now.AddSeconds(CooldownSeconds);
+                Logger.LogWarning(
+                    "[RezJoinGuard] Suspicious connection rate: {Count} callbacks from {Address} within {Window}s. " +
+                    "Monitoring marker active for {Cooldown}s; no block or delay was applied.",
+                    state.Attempts.Count,
+                    ip,
+                    WindowSeconds,
+                    CooldownSeconds);
             }
-            else
-            {
-                cooldownUntil = null;
-
-                if (state.Attempts.Count >= MaxAttemptsPerWindow)
-                    state.CooldownUntil = now.AddSeconds(CooldownSeconds);
-            }
-
-            attemptCount = state.Attempts.Count;
-            cooldownUntil ??= state.CooldownUntil;
         }
+    }
 
-        if (cooldownUntil is { } until && until > now)
+    private void OnClientConnected(int playerSlot)
+    {
+        int playerCount;
+
+        lock (_sync)
         {
-            Logger.LogWarning(
-                "[RezJoinGuard] {Count} attempts from {Address} in {Window}s. " +
-                "60-second monitoring marker active (until {Until:O}); no block was applied.",
-                attemptCount,
-                ip,
-                WindowSeconds,
-                until);
+            _connectedSlots.Add(playerSlot);
+            _totalConnected++;
+            playerCount = _connectedSlots.Count;
         }
-        else
+
+        Logger.LogInformation(
+            "[RezJoinGuard] Client connected: slot {Slot}. Tracked online players: {PlayerCount}.",
+            playerSlot,
+            playerCount);
+    }
+
+    private void OnClientAuthorized(int playerSlot, SteamID steamId)
+    {
+        var steamIdText = steamId.ToString();
+
+        lock (_sync)
         {
-            Logger.LogDebug(
-                "[RezJoinGuard] Connection observed from {Address} (slot {Slot}, name {Name}).",
-                ip,
-                playerSlot,
-                playerName);
+            _totalAuthorized++;
+
+            if (_sessionsBySlot.TryGetValue(playerSlot, out var session))
+                session.SteamId = steamIdText;
         }
+
+        Logger.LogInformation(
+            "[RezJoinGuard] Steam authorization observed: slot {Slot}, SteamID {SteamId}.",
+            playerSlot,
+            steamIdText);
+    }
+
+    private void OnClientDisconnectPost(int playerSlot)
+    {
+        SessionState? session;
+        int playerCount;
+        TimeSpan? duration = null;
+
+        lock (_sync)
+        {
+            _connectedSlots.Remove(playerSlot);
+            _totalDisconnected++;
+            playerCount = _connectedSlots.Count;
+
+            _sessionsBySlot.Remove(playerSlot, out session);
+            if (session is not null)
+                duration = DateTimeOffset.UtcNow - session.ConnectedAt;
+        }
+
+        Logger.LogInformation(
+            "[RezJoinGuard] Client disconnected: slot {Slot}, IP {Address}, SteamID {SteamId}, " +
+            "session {SessionSeconds}s, tracked online players {PlayerCount}.",
+            playerSlot,
+            session?.IpAddress ?? "unknown",
+            session?.SteamId ?? "not-authorized",
+            duration?.TotalSeconds.ToString("F1") ?? "unknown",
+            playerCount);
     }
 
     private void CleanupIfNeeded(DateTimeOffset now)
@@ -146,7 +208,7 @@ public sealed class RezJoinGuardPlugin : BasePlugin
                 return bracketed.ToString();
         }
 
-        // Handle IPv4:port without treating IPv6 colons as a port separator.
+        // Handle IPv4:port without splitting an IPv6 address.
         var lastColon = value.LastIndexOf(':');
         if (lastColon > 0 &&
             value.IndexOf(':') == lastColon &&
@@ -161,5 +223,13 @@ public sealed class RezJoinGuardPlugin : BasePlugin
         public Queue<DateTimeOffset> Attempts { get; } = new();
         public DateTimeOffset LastSeen { get; set; }
         public DateTimeOffset? CooldownUntil { get; set; }
+    }
+
+    private sealed class SessionState(string? ipAddress, string playerName, DateTimeOffset connectedAt)
+    {
+        public string? IpAddress { get; } = ipAddress;
+        public string PlayerName { get; } = playerName;
+        public DateTimeOffset ConnectedAt { get; } = connectedAt;
+        public string? SteamId { get; set; }
     }
 }
