@@ -9,9 +9,9 @@ Version 0.2.0 observes the CounterStrikeSharp connection lifecycle and writes di
 ### Events observed
 
 - `OnClientConnect`: connection callback, source IP, player name, and slot.
-- `OnClientConnected`: successful connection notification and tracked online count.
+- `OnClientConnected`: successful connection notification and tracked connected-client count.
 - `OnClientAuthorized`: Steam authorization notification and SteamID.
-- `OnClientDisconnectPost`: disconnect notification, known IP/SteamID, session duration, and tracked online count.
+- `OnClientDisconnectPost`: disconnect notification, known IP/SteamID, session duration, and tracked connected-client count.
 
 The online count and aggregate counters are tracked from the moment the plugin loads. They are not a server-wide historical database, and a hot reload does not reconstruct players who were already online.
 
