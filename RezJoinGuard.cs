@@ -144,7 +144,7 @@ public sealed class RezJoinGuardPlugin : BasePlugin
 
         Logger.LogInformation(
             "[RezJoinGuard] Client connected: {Name}, slot {Slot}, IP {Address}. " +
-            "Tracked online {PlayerCount}; totals: connect callbacks {ConnectCallbacks}, " +
+            "Tracked connected clients {PlayerCount}; totals: connect callbacks {ConnectCallbacks}, " +
             "authorized {Authorized}, disconnected {Disconnected}.",
             playerName ?? "unknown",
             playerSlot,
@@ -200,7 +200,7 @@ public sealed class RezJoinGuardPlugin : BasePlugin
 
         Logger.LogInformation(
             "[RezJoinGuard] Client disconnected: slot {Slot}, IP {Address}, SteamID {SteamId}, " +
-            "session {SessionSeconds}s, tracked online {PlayerCount}; totals: callbacks {ConnectCallbacks}, " +
+            "session {SessionSeconds}s, tracked connected clients {PlayerCount}; totals: callbacks {ConnectCallbacks}, " +
             "connected {Connected}, authorized {Authorized}, disconnected {Disconnected}.",
             playerSlot,
             session?.IpAddress ?? "unknown",
