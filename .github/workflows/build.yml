@@ -24,3 +24,11 @@ jobs:
 
       - name: Build
         run: dotnet build RezJoinGuard.csproj --configuration Release --no-restore
+
+      - name: Upload plugin artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RezJoinGuard
+          path: bin/Release/net10.0/
+          if-no-files-found: error
+          retention-days: 14
