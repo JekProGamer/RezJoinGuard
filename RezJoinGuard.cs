@@ -1,5 +1,6 @@
 using System.Net;
 using CounterStrikeSharp.API.Core;
+using CounterStrikeSharp.API.Modules.Entities;
 
 namespace RezJoinGuard;
 
